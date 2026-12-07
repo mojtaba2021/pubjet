@@ -475,7 +475,38 @@ class Ajax extends Singleton
         $this->checkAdminPermission();
         $this->checkNonce();
 
-        // flush_rewrite_rules();
+        $settings = pubjet_get_json($this->post('settings'));
+        if (!is_array($settings) || !array_key_exists('pricingPlans', $settings) || !is_array($settings['pricingPlans'])) {
+            $this->error(pubjet__('missing-params'));
+        }
+
+        $pricingPlans = $settings['pricingPlans'];
+        if ($pricingPlans === []) {
+            $this->error(pubjet__('no-pricing-plans-available'));
+        }
+
+        foreach ($pricingPlans as $plan) {
+            if (!is_array($plan) || !isset($plan['id']) || (!is_int($plan['id']) && !is_string($plan['id']))
+                || $plan['id'] === '' || (isset($plan['title']) && !is_scalar($plan['title']))) {
+                $this->error(pubjet__('missing-params'));
+            }
+
+            if (empty($plan['categories'])) {
+                continue;
+            }
+            $categories = (array) $plan['categories'];
+            if (array_values($categories) !== $categories) {
+                $this->error(pubjet__('missing-params'));
+            }
+
+            foreach ($categories as $category) {
+                if ((!is_string($category) && !is_int($category)) || (is_string($category) && trim($category) === '')) {
+                    $this->error(pubjet__('missing-params'));
+                }
+            }
+        }
+
+        pubjet_validate_pricing_plans($pricingPlans);
 
         /**
          * The pubjet_before_save_options action.
@@ -484,12 +515,9 @@ class Ajax extends Singleton
          */
         do_action('pubjet_before_save_options');
 
-        $settings = pubjet_get_json($this->post('settings'));
         $token = pubjet_isset_value($settings['token']);
-        $pricingPlans = pubjet_isset_value($settings['pricingPlans']);
-
         if (!pubjet_is_dev_mode()) {
-            if (!$token) {
+            if (!is_string($token) || trim($token) === '') {
                 $this->error(pubjet__('empty-token'));
             }
 
@@ -502,10 +530,6 @@ class Ajax extends Singleton
             $publisherCategory = 1;
         }
         pubjet_log(['pricingPlans' => $pricingPlans]);
-
-        // pricingPlans validation errors
-        pubjet_validate_pricing_plans($pricingPlans);
-
 
         $newSettings = pubjet_stamp_debug_mode(pubjet_prepare_settings_to_save($settings, $publisherCategory));
 

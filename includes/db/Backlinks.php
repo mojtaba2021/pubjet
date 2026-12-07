@@ -12,11 +12,10 @@ class Backlinks extends DbTable {
      */
     public function __construct() {
         global $wpdb;
-        $this->table_name  = $wpdb->prefix . 'pubjet_backlinks';
-        $this->primary_key = 'id';
-        $this->version     = '1.0';
-        $this->registerTable();
         parent::__construct();
+        $this->declareSchema($wpdb->prefix . 'pubjet_backlinks', 'id');
+        $this->version = '1.0';
+        $this->registerTable();
     }
 
     /**
@@ -25,7 +24,10 @@ class Backlinks extends DbTable {
      */
     public function registerTable() {
         global $wpdb;
-        $wpdb->pubjet_backlinks = $this->table_name;
+        $table = $this->schemaTableName();
+        if ($table !== null) {
+            $wpdb->pubjet_backlinks = $table;
+        }
     }
 
     /**
@@ -53,8 +55,11 @@ class Backlinks extends DbTable {
      */
     public function findFutures() {
         global $wpdb;
-        $table = esc_sql($this->table_name);
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name escaped with esc_sql(), values use placeholders
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return [];
+        }
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name verified against the schema, values use placeholders
         return $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$table}` WHERE `status` = 'future' AND `publish_at` <= %s", pubjet_now_myql()));
     }
 
@@ -70,12 +75,15 @@ class Backlinks extends DbTable {
      */
     public function findActives($position = false) {
         global $wpdb;
-        $table = esc_sql($this->table_name);
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return [];
+        }
         if ($position && 'all' !== $position) {
-            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name escaped with esc_sql(), values use placeholders
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name verified against the schema, values use placeholders
             return $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$table}` WHERE `status`=%s AND (`expired_at` IS NULL OR `expired_at` > %s) AND `position`=%s", 'publish', pubjet_now_myql(), $position));
         }
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name escaped with esc_sql(), values use placeholders
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name verified against the schema, values use placeholders
         return $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$table}` WHERE `status`=%s AND (`expired_at` IS NULL OR `expired_at` > %s)", 'publish', pubjet_now_myql()));
     }
 
@@ -86,8 +94,11 @@ class Backlinks extends DbTable {
      */
     public function findByBacklinkId($backlink_id) {
         global $wpdb;
-        $table = esc_sql($this->table_name);
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name escaped with esc_sql(), values use placeholders
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return null;
+        }
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name verified against the schema, values use placeholders
         return $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE `backlink_id` = %d", $backlink_id));
     }
 
@@ -108,8 +119,11 @@ class Backlinks extends DbTable {
      */
     public function findByPosition($position) {
         global $wpdb;
-        $table = esc_sql($this->table_name);
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name escaped with esc_sql(), values use placeholders
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return [];
+        }
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery -- table name verified against the schema, values use placeholders
         return $wpdb->get_results($wpdb->prepare("SELECT * FROM `{$table}` WHERE `status` = %s AND `position`=%s AND (`expired_at` IS NULL OR `expired_at` > %s)", 'publish', $position, pubjet_now_myql()));
     }
 
@@ -119,11 +133,16 @@ class Backlinks extends DbTable {
      */
     public function createTable() {
         global $wpdb;
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return;
+        }
+
         if (!function_exists('dbDelta')) {
             require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         }
         $sql = "
-			CREATE TABLE IF NOT EXISTS `{$this->table_name}`
+			CREATE TABLE IF NOT EXISTS `{$table}`
 			(
 				`id`           BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 				`backlink_id`  VARCHAR(255) NOT NULL,

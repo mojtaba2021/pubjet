@@ -83,6 +83,9 @@ if (!class_exists('Pubjet')) {
         public function onPluginLoaded() {
             Initializer::getInstance();
             $this->maybeUpgrade();
+
+            // Retry unfinished metadata migration even after the version has been saved.
+            pubjet_delete_first_image_option();
         }
 
         /**
@@ -289,7 +292,6 @@ if (!class_exists('Pubjet')) {
                 pubjet_schedule_rewrite_flush();
                 \triboon\pubjet\includes\Cron::scheduleAll();
                 pubjet_schedule_sync_settings();
-                pubjet_delete_first_image_option();
 
                 if (empty($stored_version) || version_compare($stored_version, '5.4.9', '<')) {
                     $this->upgradeTo549();

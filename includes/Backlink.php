@@ -84,13 +84,27 @@ class Backlink extends Singleton {
             pubjet_log($backlink_json_data);
             pubjet_log($new_backlink_args);
 
-            $new_backlink_id = pubjet_db()->backlinks->insert($new_backlink_args);
+            // Keep the legacy date key visible to filters and normalize it only for storage.
+            $insert_args = array_change_key_case($new_backlink_args);
+            if (array_key_exists('publish_date', $insert_args)) {
+                if (!array_key_exists('publish_at', $insert_args)) {
+                    $insert_args['publish_at'] = $insert_args['publish_date'];
+                }
+                unset($insert_args['publish_date']);
+            }
+            $new_backlink_id = pubjet_db()->backlinks->insert($insert_args);
+            $valid_id = (is_int($new_backlink_id) && $new_backlink_id > 0)
+                || (is_string($new_backlink_id) && preg_match('/\A[1-9][0-9]*\z/', $new_backlink_id));
+            if (!$valid_id) {
+                $this->error(pubjet__('error-occured'), 500);
+                return;
+            }
 
             pubjet_log('Backlink row id:' . $new_backlink_id);
             pubjet_log('====== End Creating ======');
 
             // Publish on the server
-            if ($new_backlink_args['status'] == EnumBacklinkStatus::Publish && $new_backlink_id) {
+            if ($new_backlink_args['status'] == EnumBacklinkStatus::Publish) {
                 pubjet_publish_backlink_request($backlink_json_data->id);
             }
 

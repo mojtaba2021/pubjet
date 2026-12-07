@@ -1159,13 +1159,32 @@ function pubjet_find_token_details($token) {
         return new \WP_Error('invalid-token', pubjet__('invalid-token'), ['rejected' => $rejected]);
     }
 
-    if (!isset($result['body']->is_valid)) { // Some error occured
+    $status_code = (int) ($result['code'] ?? 0);
+    if ($status_code < 200 || $status_code >= 300) {
         return new \WP_Error('request-failed', pubjet__('error-occured'));
     }
 
-    // Check if token is valid or not
-    if (!$result['body']->is_valid) {
+    $is_valid = $result['body']->is_valid ?? null;
+    if (!is_bool($is_valid)) {
+        return new \WP_Error('request-failed', pubjet__('error-occured'));
+    }
+
+    if (!$is_valid) {
         return new \WP_Error('invalid-token', pubjet__('invalid-token'), ['rejected' => true]);
+    }
+
+    $publisher = $result['body']->publisher ?? null;
+    if (!is_object($publisher)) {
+        return new \WP_Error('request-failed', pubjet__('error-occured'));
+    }
+
+    $publisher_details = [];
+    foreach (['first_name', 'last_name', 'phone', 'email'] as $field) {
+        $value = $publisher->$field ?? null;
+        if ($value !== null && !is_scalar($value)) {
+            return new \WP_Error('request-failed', pubjet__('error-occured'));
+        }
+        $publisher_details[$field] = pubjet_isset_value($value);
     }
 
     // we must remove "Test" plan in production
@@ -1180,12 +1199,7 @@ function pubjet_find_token_details($token) {
         $pricing_plans = $final_plans;
     }
 
-    return [
-        'valid'             => true,
-        'first_name'        => pubjet_isset_value($result['body']->publisher->first_name),
-        'last_name'         => pubjet_isset_value($result['body']->publisher->last_name),
-        'phone'             => pubjet_isset_value($result['body']->publisher->phone),
-        'email'             => pubjet_isset_value($result['body']->publisher->email),
+    return ['valid' => true] + $publisher_details + [
         'pricing_plans'     => $pricing_plans,
         'website_id'        => pubjet_isset_value($result['body']->website_id),
         'website_url'       => pubjet_isset_value($result['body']->website_url),
@@ -2537,75 +2551,111 @@ function pubjet_get_path($endpoint, $action, $settings)
  * @return void
  */
 function pubjet_delete_first_image_option() {
-    if (get_option('pubjet_migration_delete_first_image_v530') !== 'completed') {
-        global $pubjet_settings;
-        if (isset($pubjet_settings['deleteFirstImage'])) {
-            pubjet_migrate_delete_first_image_option();
-        } else {
-            update_option('pubjet_migration_delete_first_image_v530', 'completed');
+    global $pubjet_settings, $wpdb;
+
+    $migration_option = 'pubjet_migration_delete_first_image_v530';
+    $state = get_option($migration_option);
+    if ($wpdb->last_error !== '' || $state === 'completed') {
+        return;
+    }
+
+    $settings = get_option(EnumOptions::Settings, []);
+    if ($wpdb->last_error !== '' || !is_array($settings)) {
+        return;
+    }
+
+    if ($state !== 'metadata_migrated' && array_key_exists('deleteFirstImage', $settings)) {
+        $value = !empty($settings['deleteFirstImage']) ? '1' : '0';
+        if (!pubjet_migrate_delete_first_image_option($value)) {
+            return;
+        }
+
+        // Keep the legacy setting until the successful metadata writes are recorded.
+        if (!update_option($migration_option, 'metadata_migrated')
+            && ($wpdb->last_error !== '' || get_option($migration_option) !== 'metadata_migrated')) {
+            return;
         }
     }
+
+    if (array_key_exists('deleteFirstImage', $settings)) {
+        // Read the latest settings after metadata hooks have run.
+        $settings = get_option(EnumOptions::Settings, []);
+        if ($wpdb->last_error !== '' || !is_array($settings)) {
+            return;
+        }
+
+        unset($settings['deleteFirstImage']);
+        if (!update_option(EnumOptions::Settings, $settings)) {
+            if ($wpdb->last_error !== '') {
+                return;
+            }
+            $saved = get_option(EnumOptions::Settings, []);
+            if ($wpdb->last_error !== '' || !is_array($saved) || array_key_exists('deleteFirstImage', $saved)) {
+                return;
+            }
+        }
+
+        if (is_array($pubjet_settings)) {
+            unset($pubjet_settings['deleteFirstImage']);
+        }
+    }
+
+    update_option($migration_option, 'completed');
 }
 
 /**
- * @return void
+ * Migrate the first-image setting for eligible reportages.
+ *
+ * @return bool Whether every eligible post has the migrated value.
  */
-function pubjet_migrate_delete_first_image_option() {
-    pubjet_log("migrate delete first image");
+function pubjet_migrate_delete_first_image_option($value) {
+    global $wpdb;
 
-    global $pubjet_settings, $wpdb;
-
-    $post_ids = $wpdb->get_col($wpdb->prepare("
-                                SELECT DISTINCT p.ID 
-                                FROM {$wpdb->posts} p
-                                INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
-                                WHERE p.post_type = %s
-                                AND p.post_status IN ('publish', 'draft', 'private', 'pending')
-                                AND pm.meta_key = %s
-                            ", PUBJET_POST_TYPE, 'pubjet_reportage_id'));
-
-    if (!empty($post_ids)) {
-        $insert_values = array();
-        $delete_first_image_value = !empty($pubjet_settings['deleteFirstImage']) ? '1' : '0';
-
-        foreach ($post_ids as $post_id) {
-            $insert_values[] = $wpdb->prepare(
-                "(%d, %s, %s)",
-                (int)$post_id,
-                'pubjet_delete_first_image',
-                $delete_first_image_value
-            );
-        }
-
-        if (!empty($insert_values)) {
-            $values_string = implode(',', $insert_values);
-            $post_ids_string = implode(',', array_map('intval', $post_ids));
-
-            try {
-                $wpdb->query("
-                            DELETE FROM {$wpdb->postmeta} 
-                            WHERE post_id IN ({$post_ids_string}) 
-                            AND meta_key = 'pubjet_delete_first_image'
-                    ");
-
-                $wpdb->query("
-                            INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value) 
-                            VALUES {$values_string}
-                        ");
-
-                if (PUBJET_DEBUG_MODE) {
-                    pubjet_log("Pubjet Migration v5.3.0: حذف اولین عکس - " . count($post_ids) . " پست پردازش شد");
-                }
-
-            } catch (Exception $e) {
-                if (PUBJET_DEBUG_MODE) {
-                    pubjet_log('Pubjet Migration Error: ' . $e->getMessage());
-                }
-            }
-        }
+    $meta_key = 'pubjet_delete_first_image';
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT p.ID AS post_id, image.meta_id, image.meta_value
+         FROM {$wpdb->posts} p
+         LEFT JOIN {$wpdb->postmeta} image ON image.post_id = p.ID AND image.meta_key = %s
+         WHERE p.post_type = %s
+           AND p.post_status IN ('publish', 'draft', 'private', 'pending')
+           AND EXISTS (
+               SELECT 1 FROM {$wpdb->postmeta} reportage
+               WHERE reportage.post_id = p.ID AND reportage.meta_key = %s
+           )
+         ORDER BY p.ID, image.meta_id",
+        $meta_key,
+        PUBJET_POST_TYPE,
+        'pubjet_reportage_id'
+    ));
+    if ($wpdb->last_error !== '' || !is_array($rows)) {
+        return false;
     }
 
-    update_option('pubjet_migration_delete_first_image_v530', 'completed');
-    unset($pubjet_settings['deleteFirstImage']);
-    update_option(EnumOptions::Settings,$pubjet_settings);
+    $previous_post_id = 0;
+    foreach ($rows as $row) {
+        $post_id = (int) $row->post_id;
+        if ($previous_post_id === $post_id) {
+            // The first row already holds the desired value. Remove only its duplicates.
+            if (!delete_metadata_by_mid('post', (int) $row->meta_id)) {
+                return false;
+            }
+        } elseif ($row->meta_id === null) {
+            if (!add_post_meta($post_id, $meta_key, $value, true)) {
+                return false;
+            }
+        } elseif ($row->meta_value !== $value) {
+            if (!update_metadata_by_mid('post', (int) $row->meta_id, $value)) {
+                return false;
+            }
+        } else {
+            // An unchanged value is already migrated and does not require a write.
+            $previous_post_id = $post_id;
+            continue;
+        }
+
+        $previous_post_id = $post_id;
+        delete_transient('pubjet_meta_' . $post_id);
+    }
+
+    return true;
 }
