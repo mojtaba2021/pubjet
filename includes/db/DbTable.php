@@ -31,6 +31,12 @@ class DbTable {
      */
     public $primary_key;
 
+    private $schema_table_name;
+    private $schema_primary_key;
+    private $schema_declared = false;
+    private $schema_columns = [];
+    private $schema_column_formats = [];
+
     /**
      * Get things started
      *
@@ -38,6 +44,86 @@ class DbTable {
      * @since   1.0
      */
     public function __construct() {
+    }
+
+    final protected function declareSchema(string $table_name, string $primary_key): void {
+        if ($this->schema_declared) {
+            $this->schema_columns = [];
+            return;
+        }
+
+        $this->schema_declared = true;
+        if (!preg_match('/\A[A-Za-z0-9_]+\z/', $table_name)) {
+            return;
+        }
+
+        $formats = $this->getColumns();
+        if (!is_array($formats)) {
+            return;
+        }
+
+        $columns = [];
+        foreach ($formats as $name => $format) {
+            if (!is_string($name) || !preg_match('/\A[A-Za-z0-9_]+\z/', $name)
+                || !in_array($format, ['%d', '%f', '%s'], true)) {
+                return;
+            }
+
+            $key = $this->foldColumnName($name);
+            if (isset($columns[$key])) {
+                return;
+            }
+
+            $columns[$key] = $name;
+        }
+
+        $primary_key = $columns[$this->foldColumnName($primary_key)] ?? null;
+        if ($primary_key === null) {
+            return;
+        }
+
+        $this->table_name = $this->schema_table_name = $table_name;
+        $this->primary_key = $this->schema_primary_key = $primary_key;
+        $this->schema_columns = $columns;
+        $this->schema_column_formats = $formats;
+    }
+
+    final protected function schemaTableName(): ?string {
+        if ($this->table_name !== $this->schema_table_name || $this->primary_key !== $this->schema_primary_key) {
+            $this->schema_columns = [];
+        }
+
+        return $this->schema_columns ? $this->schema_table_name : null;
+    }
+
+    private function foldColumnName(string $column): string {
+        return strtr($column, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+    }
+
+    private function schemaColumn($column): ?string {
+        if (!is_string($column) || !preg_match('/\A[A-Za-z0-9_]+\z/', $column)) {
+            return null;
+        }
+
+        return $this->schema_columns[$this->foldColumnName($column)] ?? null;
+    }
+
+    private function schemaRow($data): ?array {
+        if (!is_array($data)) {
+            return null;
+        }
+
+        $row = [];
+        foreach ($data as $column => $value) {
+            $name = $this->schemaColumn($column);
+            if ($name === null) {
+                return null;
+            }
+
+            $row[$name] = $value;
+        }
+
+        return $row;
     }
 
     /**
@@ -71,9 +157,14 @@ class DbTable {
      */
     public function get($row_id) {
         global $wpdb;
+        $table = $this->schemaTableName();
+        $primary_key = $this->schema_primary_key;
+        if ($table === null || $primary_key === null) {
+            return null;
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_row($wpdb->prepare("SELECT * FROM $this->table_name WHERE $this->primary_key = %s LIMIT 1;", $row_id));
+        return $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE `{$primary_key}` = %s LIMIT 1;", $row_id));
     }
 
     /**
@@ -85,10 +176,14 @@ class DbTable {
      */
     public function getBy($column, $row_id) {
         global $wpdb;
-        $column = esc_sql($column);
+        $table = $this->schemaTableName();
+        $column = $this->schemaColumn($column);
+        if ($table === null || $column === null) {
+            return null;
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_row($wpdb->prepare("SELECT * FROM $this->table_name WHERE $column = %s LIMIT 1;", $row_id));
+        return $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table}` WHERE `{$column}` = %s LIMIT 1;", $row_id));
     }
 
     /**
@@ -100,10 +195,15 @@ class DbTable {
      */
     public function getColumn($column, $row_id) {
         global $wpdb;
-        $column = esc_sql($column);
+        $table = $this->schemaTableName();
+        $primary_key = $this->schema_primary_key;
+        $column = $this->schemaColumn($column);
+        if ($table === null || $primary_key === null || $column === null) {
+            return null;
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_var($wpdb->prepare("SELECT $column FROM $this->table_name WHERE $this->primary_key = %s LIMIT 1;", $row_id));
+        return $wpdb->get_var($wpdb->prepare("SELECT `{$column}` FROM `{$table}` WHERE `{$primary_key}` = %s LIMIT 1;", $row_id));
     }
 
     /**
@@ -115,11 +215,15 @@ class DbTable {
      */
     public function getColumnBy($column, $column_where, $column_value) {
         global $wpdb;
-        $column_where = esc_sql($column_where);
-        $column       = esc_sql($column);
+        $table = $this->schemaTableName();
+        $column_where = $this->schemaColumn($column_where);
+        $column = $this->schemaColumn($column);
+        if ($table === null || $column_where === null || $column === null) {
+            return null;
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_var($wpdb->prepare("SELECT $column FROM $this->table_name WHERE $column_where = %s LIMIT 1;", $column_value));
+        return $wpdb->get_var($wpdb->prepare("SELECT `{$column}` FROM `{$table}` WHERE `{$column_where}` = %s LIMIT 1;", $column_value));
     }
 
     /**
@@ -132,10 +236,14 @@ class DbTable {
      */
     public function getColumnValues($column) {
         global $wpdb;
-        $column = esc_sql($column);
+        $table = $this->schemaTableName();
+        $column = $this->schemaColumn($column);
+        if ($table === null || $column === null) {
+            return [];
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_col("SELECT {$column} FROM {$this->table_name}");
+        return $wpdb->get_col("SELECT `{$column}` FROM `{$table}`");
     }
 
     /**
@@ -150,12 +258,15 @@ class DbTable {
      */
     public function getColumnValuesBy($column, $column_where, $column_value) {
         global $wpdb;
-        $column       = esc_sql($column);
-        $column_where = esc_sql($column_where);
-        $column_value = esc_sql($column_value);
+        $table = $this->schemaTableName();
+        $column = $this->schemaColumn($column);
+        $column_where = $this->schemaColumn($column_where);
+        if ($table === null || $column === null || $column_where === null) {
+            return [];
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_col($wpdb->prepare("SELECT {$column} FROM {$this->table_name} WHERE {$column_where} = %s", $column_value));
+        return $wpdb->get_col($wpdb->prepare("SELECT `{$column}` FROM `{$table}` WHERE `{$column_where}` = %s", $column_value));
     }
 
     /**
@@ -165,14 +276,31 @@ class DbTable {
      */
     public function select($column_names) {
         global $wpdb;
-        foreach ($column_names as &$item) {
-            $item = $wpdb->_escape($item);
+        if (!is_array($column_names) || !$column_names) {
+            return [];
         }
-        $columns_safe_string = implode(',', $column_names);
-        $table               = esc_sql($this->table_name);
-        // Table and column names are escaped with esc_sql(); there are no user values in this query.
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_results("SELECT {$columns_safe_string} FROM `{$table}`");
+
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return [];
+        }
+
+        $columns = [];
+        foreach ($column_names as $column) {
+            if ($column === '*') {
+                $columns[] = '*';
+                continue;
+            }
+            $name = $this->schemaColumn($column);
+            if ($name === null) {
+                return [];
+            }
+            $columns[] = '`' . $name . '`';
+        }
+
+        $projection = implode(',', $columns);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
+        return $wpdb->get_results("SELECT {$projection} FROM `{$table}`");
     }
 
     /**
@@ -182,9 +310,13 @@ class DbTable {
      */
     public function countAll() {
         global $wpdb;
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return null;
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        return $wpdb->get_var("SELECT COUNT(*) FROM {$this->table_name}");
+        return $wpdb->get_var("SELECT COUNT(*) FROM `{$table}`");
     }
 
     /**
@@ -197,25 +329,28 @@ class DbTable {
     public function insert($data) {
         global $wpdb;
 
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return 0;
+        }
+
         // Set default values
         $data = wp_parse_args($data, $this->getColumnDefaults());
 
 
-        // Initialise column format array
-        $column_formats = $this->getColumns();
-
-        // Force fields to lower case
-        $data = array_change_key_case($data);
-
-
-        // White list columns
-        $data = array_intersect_key($data, $column_formats);
+        $column_formats = $this->schema_column_formats;
+        $data = $this->schemaRow($data);
+        if ($data === null || $data === []) {
+            return 0;
+        }
 
         // Reorder $column_formats to match the order of columns given in $data
         $data_keys      = array_keys($data);
         $column_formats = array_merge(array_flip($data_keys), $column_formats);
 
-        $wpdb->insert($this->table_name, $data, $column_formats);
+        if (1 !== $wpdb->insert($table, $data, $column_formats)) {
+            return 0;
+        }
 
         return $wpdb->insert_id;
     }
@@ -238,24 +373,28 @@ class DbTable {
             return false;
         }
 
-        if (empty($where)) {
-            $where = $this->primary_key;
+        $table = $this->schemaTableName();
+        if ($where === '' || $where === null) {
+            $where = $this->schema_primary_key;
+        } else {
+            $where = $this->schemaColumn($where);
         }
 
-        // Initialise column format array
-        $column_formats = $this->getColumns();
+        if ($table === null || $where === null) {
+            return false;
+        }
 
-        // Force fields to lower case
-        $data = array_change_key_case($data);
-
-        // White list columns
-        $data = array_intersect_key($data, $column_formats);
+        $column_formats = $this->schema_column_formats;
+        $data = $this->schemaRow($data);
+        if ($data === null || $data === []) {
+            return false;
+        }
 
         // Reorder $column_formats to match the order of columns given in $data
         $data_keys      = array_keys($data);
         $column_formats = array_merge(array_flip($data_keys), $column_formats);
 
-        if (false === $wpdb->update($this->table_name, $data, [$where => $row_id], $column_formats)) {
+        if (false === $wpdb->update($table, $data, [$where => $row_id], $column_formats)) {
             return false;
         }
 
@@ -280,8 +419,13 @@ class DbTable {
             return false;
         }
 
+        $table = $this->schemaTableName();
+        $primary_key = $this->schema_primary_key;
+        if ($table === null || $primary_key === null) {
+            return false;
+        }
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        if (false === $wpdb->query($wpdb->prepare("DELETE FROM $this->table_name WHERE $this->primary_key = %d", $row_id))) {
+        if (false === $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE `{$primary_key}` = %d", $row_id))) {
             return false;
         }
 
@@ -302,12 +446,15 @@ class DbTable {
      */
     public function deleteBy($column_name, $column_value) {
         global $wpdb;
+        $table = $this->schemaTableName();
 
-        $column_name  = esc_sql($column_name);
-        $column_value = esc_sql($column_value);
+        $column_name = $this->schemaColumn($column_name);
+        if ($table === null || $column_name === null) {
+            return false;
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
-        if (false === $wpdb->query($wpdb->prepare("DELETE FROM $this->table_name WHERE {$column_name} = %d", $column_value))) {
+        if (false === $wpdb->query($wpdb->prepare("DELETE FROM `{$table}` WHERE `{$column_name}` = %d", $column_value))) {
             return false;
         }
 
@@ -321,8 +468,12 @@ class DbTable {
      */
     public function clear() {
         global $wpdb;
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return false;
+        }
 
-        return $wpdb->query("DELETE FROM {$this->table_name}");
+        return $wpdb->query("DELETE FROM `{$table}`");
     }
 
     /**
@@ -340,6 +491,10 @@ class DbTable {
      */
     public function table_exists($table) {
         global $wpdb;
+        if ($this->schemaTableName() === null) {
+            return false;
+        }
+
         $table = sanitize_text_field($table);
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery
@@ -363,9 +518,13 @@ class DbTable {
      */
     public function dropTable() {
         global $wpdb;
+        $table = $this->schemaTableName();
+        if ($table === null) {
+            return false;
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.SchemaChange
-        return $wpdb->query("DROP TABLE IF EXISTS {$this->table_name}");
+        return $wpdb->query("DROP TABLE IF EXISTS `{$table}`");
     }
 
     /**
